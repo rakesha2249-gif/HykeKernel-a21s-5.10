@@ -1,150 +1,97 @@
-# How do I submit patches to Android Common Kernels
+# 📖 README.md completo — HykeKernel A21s
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-not a persuasive case.
+Aqui está o README atualizado com **todas as alterações e estado do projeto**. Basta copiar o conteúdo abaixo, salvar como `README.md` no repositório e enviar:
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+---
 
-# Common Kernel patch requirements
+```markdown
+# 🚀 HykeKernel A21s
+### Kernel Linux 5.10 para Samsung Galaxy A21s (Exynos 850)
 
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+> **Status:** ⚠️ Em desenvolvimento — Não testado em hardware ainda
+> **Versão base:** Linux 5.10.x / Android Common Kernel
+> **Alvo:** Samsung Galaxy A21s (SM-A217F/M) — Exynos 850 (S5E3830)
+> **Base original:** Kernel A12s do Rissu — rebaseado e adaptado para A21s
 
-Additional requirements are listed below based on patch type
+---
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+## 📋 Sobre este repositório
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - Example:
-        - if the upstream commit message is
+Este é um kernel customizado para o Samsung Galaxy A21s, construído sobre a base do kernel do A12s do Rissu. O trabalho inclui remoção de componentes específicos do A12s/M12s, port de drivers e configurações do A21s, e integração de firmwares próprios do dispositivo.
+
+---
+
+## ✅ O que já foi feito
+
+### 🧹 Limpeza e Estrutura
+- ✅ Remoção de Device Trees específicos do A12s e M12s
+- ✅ Remoção de firmwares de touchscreen/painel do A12s
+- ✅ Atualização de `arch/arm64/boot/dts/Makefile` — removidas referências a arquivos do A12s/M12s
+- ✅ Remoção de configurações de compilação do A12s
+- ✅ Renomeação e reorganização da identidade do projeto para HykeKernel-A21s-5.10
+
+### 📥 Integração de arquivos do A21s
+- ✅ Device Trees do A21s adicionados (`a21s_eur_open_w00_r00` até `r06`)
+- ✅ Firmware de touchscreen Novatek NT36675 (A21s) configurado
+- ✅ Firmware do SensorHub (`shub_nacho_a21s.bin`) — regra de conversão `.ihex` → `.bin` implementada
+- ✅ Painéis de exibição do A21s adicionados e compilando
+- ✅ Sensores de câmera habilitados no defconfig: **S5KGM2, HI1336, GC02M1, 4HA, SR846**
+- ✅ PMIC **S2MPB03** — reguladores e DTS corretos
+- ✅ ACPM, GPU Mali-G52 e controladores de performance já presentes e habilitados
+
+---
+
+## 🔧 Em desenvolvimento / Pendente
+
+| Item | Descrição | Status |
+|---|---|---|
+| 📝 Registrar SensorHub no `firmware/Makefile` | Garantir que `shub_nacho_a21s.bin` seja incorporado à imagem final | ⏳ Pendente |
+| 🔄 Migração propriedades `ssp-*` no DTS | Revisar e alinhar nomes de propriedades do SensorHub entre DTS e driver 5.10 — NÃO copiar DTS do Atlas inteiro | ⏳ Pendente |
+| ⚠️ Validação completa em hardware | Primeiros testes de inicialização e funcionalidade | ⏳ Pendente |
+| 🔄 Ajustes finais no Device Tree | Revisão final de pinos, reguladores e calibração | ⏳ Pendente |
+| 💤 Suspensão/Resumo | Teste e ajuste de suspensão do sistema | ⏳ Pendente |
+
+---
+
+## 📁 Estrutura principal
+
 ```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+arch/arm64/boot/dts/samsung/a21s/   # Device Trees do A21s
+drivers/input/touchscreen/novatek/nt36525/  # Touchscreen NT36675
+drivers/video/fbdev/exynos/panel/   # Painéis de exibição
+firmware/tsp_novatek/               # Firmware touch A21s
+firmware/sensorhub/                 # Firmware SensorHub A21s
+arch/arm64/configs/                 # Defconfig: exynos850-a217x_defconfig
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+---
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+## 🛠️ Como compilar
 
-        This is the detailed description of the important patch
+```bash
+# Configurar
+make ARCH=arm64 exynos850-a217x_defconfig
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+# Compilar
+make ARCH=arm64 -j$(nproc)
 ```
 
+---
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
+## 🙏 Créditos e agradecimentos
+
+- **Rissu** — Base original do kernel Exynos 850 (A12s)
+- **Comunidade samsungexynos850** — Kernel Atlas para A21s (referência de hardware e sensores)
+- **Samsung** — Código fonte oficial do kernel
+- **Comunidade Linux** — Base do kernel 5.10
+
+---
+
+## ⚠️ Aviso de responsabilidade
+
+> Este kernel está em fase de desenvolvimento. É fornecido "como está", sem garantias de qualquer tipo. Usar por sua conta e risco. Sempre faça backup completo antes de instalar versões de desenvolvimento em seu dispositivo.
+
+---
+
+**© 2026 SaneHyuke / HykeKernel** — Disponível sob a licença do Linux Kernel (GPL-2.0)
 ```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
