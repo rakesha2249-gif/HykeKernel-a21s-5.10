@@ -10,19 +10,17 @@ CONFIG_EXTRA_FIRMWARE_DIR="firmware"
 fwdir := $(subst $(quote),,$(CONFIG_EXTRA_FIRMWARE_DIR))
 fwabs := $(addprefix $(srctree)/,$(filter-out /%,$(fwdir)))$(filter /%,$(fwdir))
 
-fw-external-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM) += tsp_synaptics/td4150_a12s_boe.bin tsp_synaptics/td4375_a12s_boe.bin tsp_synaptics/td4160_a12s_boe.bin
+fw-external-ihex-$(CONFIG_TOUCHSCREEN_HIMAX_IC_HX83112) += tsp_himax/hx83112a_a21s.bin
+fw-external-ihex-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM) += tsp_synaptics/td4150_a21s.bin
 
-fw-external-$(CONFIG_TOUCHSCREEN_ILITEK_ILI9881X) += tsp_ilitek/ili9881x_m12s.hex tsp_ilitek/ili7806s_m12s.hex tsp_ilitek/ili9882_a12s.hex tsp_ilitek/ili7807s_a12s.hex
-fw-external-$(CONFIG_TOUCHSCREEN_NT36xxx_HOSTDL_SPI) += tsp_novatek/nt36525_m12s_csot.bin tsp_novatek/nt36525_m12s_mp_csot.bin \
-							tsp_novatek/nt36525_m12s_dtc.bin tsp_novatek/nt36525_m12s_mp_dtc.bin \
-							tsp_novatek/nt36675_m12s_ltps.bin tsp_novatek/nt36675_m12s_mp_ltps.bin \
-							tsp_novatek/nt36525_a12s_csot.bin tsp_novatek/nt36525_a12s_mp_csot.bin \
-							tsp_novatek/nt36525_a12s_dtc.bin tsp_novatek/nt36525_a12s_mp_dtc.bin \
-							tsp_novatek/nt36525_a12s_sharp.bin tsp_novatek/nt36525_a12s_mp_sharp.bin
+fw-external-ihex-$(CONFIG_TOUCHSCREEN_NT36xxx_HOSTDL_SPI) += tsp_novatek/nt36675_a21s_csot.bin \
+							 tsp_novatek/nt36675_a21s_mp_csot.bin
+
+fw-external-ihex-$(CONFIG_SHUB) += sensorhub/shub_nacho_a21s.bin
 
 fw-external-$(CONFIG_SENSORS_A96T3X6) += abov/a96t356_a12_main.bin abov/a96t356_a12_sub.bin
-fw-external-$(CONFIG_SENSORS_A96T3X6_M12_ALL) += abov/a96t356_m12s.bin abov/a96t356_m12s_sub.bin
-fw-external-$(CONFIG_SENSORS_A96T3X6_M12_KOR) += abov/a96t356_m12s_kor.bin abov/a96t356_m12s_kor_sub.bin
+
+fw-external-ihex-y := $(sort $(fw-external-ihex-y))
 
 quiet_cmd_fwbin = MK_FW   $@
       cmd_fwbin = FWNAME="$(patsubst firmware/%.gen.S,%,$@)";		     \
@@ -47,6 +45,9 @@ quiet_cmd_fwbin = MK_FW   $@
 		  echo "    $${ASM_WORD} _fw_$${FWSTR}_bin"		>>$@;\
 		  echo "    $${ASM_WORD} _fw_end - _fw_$${FWSTR}_bin"	>>$@;
 
+quiet_cmd_fwhex = HEX2BIN $@
+      cmd_fwhex = $(OBJCOPY) -I ihex -O binary $< $@
+
 # One of these files will change, or come into existence, whenever
 # the configuration changes between 32-bit and 64-bit. The .S files
 # need to change when that happens.
@@ -65,11 +66,21 @@ $(patsubst %,$(obj)/%.gen.o, $(fw-external-y)): $(obj)/%.gen.o: $(fwdir)/%
 
 obj-y				 += $(patsubst %,%.gen.o, $(fw-external-y))
 
+obj-y				 += $(patsubst %,%.gen.o, $(fw-external-ihex-y))
+
+$(patsubst %,$(obj)/%.gen.bin, $(fw-external-ihex-y)): $(obj)/%.gen.bin: $(fwabs)/%.ihex
+	$(call cmd,fwhex)
+
+$(patsubst %,$(obj)/%.gen.S, $(fw-external-ihex-y)): $(obj)/%.gen.S: $(obj)/%.gen.bin $(wordsize_deps) \
+		include/config/extra/firmware/dir.h
+	$(call cmd,fwbin,$<)
+
 ifeq ($(KBUILD_SRC),)
 # Makefile.build only creates subdirectories for O= builds, but external
 # firmware might live outside the kernel source tree
-_dummy := $(foreach d,$(addprefix $(obj)/,$(dir $(fw-external-y))), $(shell [ -d $(d) ] || mkdir -p $(d)))
+_dummy := $(foreach d,$(addprefix $(obj)/,$(dir $(fw-external-y) $(fw-external-ihex-y))), $(shell [ -d $(d) ] || mkdir -p $(d)))
 endif
 
 targets := $(patsubst $(obj)/%,%, \
                                 $(shell find $(obj) -name \*.gen.S 2>/dev/null))
+targets += $(patsubst %,%.gen.bin,$(fw-external-ihex-y))
