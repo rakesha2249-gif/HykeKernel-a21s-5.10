@@ -22,7 +22,7 @@ jobs:
           set -o pipefail
           mkdir -p out
           args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-)
-          make "${args[@]}" exynos850-a217x_defconfig 2>&1 | tee out/config.log
+          make "${args[@]}" exynos850-a21snsxx_defconfig 2>&1 | tee out/config.log
           make "${args[@]}" -j"$(nproc)" 2>&1 | tee out/build.log
       - name: Upload test kernel and logs
         if: always()
