@@ -33,7 +33,7 @@
 #include <linux/muic/common/muic_sysfs.h>
 #include <linux/sec_class.h>
 #if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
-#include <linux/battery/sec_battery_common.h>
+#include "../../battery/common/sec_charging_common.h"
 #endif
 #if IS_BUILTIN(CONFIG_MUIC_NOTIFIER)
 #if defined(CONFIG_ARCH_QCOM)
