@@ -1,0 +1,91 @@
+name: XCover5 A21s V2 DT repair (no flash)
+on:
+  workflow_dispatch:
+  push:
+    branches: [xcover5-a21s-v1-preflight]
+    paths: ['.github/workflows/xcover5-a21s-v2.yml']
+permissions:
+  contents: read
+jobs:
+  dt-repair:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18a15ded896b68879392eda63abfc32659e06baf
+          path: a21s
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+          path: xcover5
+      - run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Repair decompiled overlays in temporary copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report work
+          python3 - <<'PY' | tee report/repair.txt
+          import pathlib, re, difflib
+          for p in sorted(pathlib.Path('a21s/arch/arm64/boot/dts/samsung/a21s').glob('*.dts')):
+              original = p.read_text()
+              s = original
+              # chosen is a real node but has no phandle in the A21s base.
+              # Use its existing absolute path instead of a phandle fixup.
+              m = re.search(r'^\s*chosen\s*=\s*"(/fragment@[^:]+):target:0";[ \t]*$', s, re.M)
+              assert m, p
+              frag = m.group(1).lstrip('/')
+              s = s[:m.start()] + '\n' + s[m.end():]
+              pattern = r'(' + re.escape(frag) + r'\s*\{\s*)target\s*=\s*<0xffffffff>;'
+              s, n = re.subn(pattern, r'\1target-path = "/chosen";', s, count=1)
+              assert n == 1, p
+              if 'r00' in p.stem:
+                  old = 'mag-check-nfc = <&gpg1 0x04 0x00>;'
+                  assert s.count(old) == 1
+                  s = s.replace(old, 'mag-check-nfc = <0xffffffff 0x04 0x00>;')
+                  # Append to the existing external fixup rather than generating duplicate metadata.
+                  start = s.index('__fixups__ {')
+                  before, tail = s[:start], s[start:]
+                  tail, n = re.subn(r'(^\s*gpg1\s*=\s*[^;]+);', r'\1, "/fragment@2/__overlay__:mag-check-nfc:0";', tail, count=1, flags=re.M)
+                  assert n == 1
+                  s = before + tail
+              pathlib.Path('work', p.name).write_text(s)
+              pathlib.Path('report', p.stem+'.patch').write_text(''.join(difflib.unified_diff(original.splitlines(True),s.splitlines(True),fromfile=p.name,tofile=p.name+'.v2')))
+              print('Prepared temporary repair:', p.name)
+          PY
+      - name: Validate overlays and report unresolved symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee report/dt-validation.txt) 2>&1
+          for base in a21s xcover5; do
+            dtc -q -I dts -O dtb -o "work/$base.dtb" "$base/arch/arm64/boot/dts/exynos/s5e3830.dts"
+          done
+          for src in work/*.dts; do
+            name=$(basename "$src" .dts)
+            if ! dtc -q -I dts -O dtb -o "work/$name.dtbo" "$src"; then
+              echo "FAIL compile $name"
+              continue
+            fi
+            echo "PASS compile $name"
+            for base in a21s xcover5; do
+              while read -r symbol; do
+                if ! path=$(fdtget -t s "work/$base.dtb" /__symbols__ "$symbol" 2>/dev/null); then
+                  echo "MISSING SYMBOL $base $name $symbol"
+                elif ! fdtget -t x "work/$base.dtb" "$path" phandle >/dev/null 2>&1; then
+                  echo "MISSING PHANDLE $base $name $symbol $path"
+                fi
+              done < <(fdtget -p "work/$name.dtbo" /__fixups__)
+              if fdtoverlay -i "work/$base.dtb" -o "work/$base-$name.merged" "work/$name.dtbo"; then
+                echo "PASS apply $base + $name (structural only)"
+              else
+                echo "FAIL apply $base + $name"
+              fi
+            done
+          done
+          echo 'NOT FLASHABLE; sensor nodes and driver compatibility must be addressed before kernel build.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V2-DT-REPAIR-NOT-FLASHABLE
+          path: report/
