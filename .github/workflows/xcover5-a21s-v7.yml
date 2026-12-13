@@ -1,0 +1,287 @@
+name: XCover5 A21s V7 A21s touch and camera port build (no flash)
+on:
+  workflow_dispatch:
+  push:
+    branches: [xcover5-a21s-v1-preflight]
+    paths: ['.github/workflows/xcover5-a21s-v7.yml']
+permissions:
+  contents: read
+jobs:
+  dt-repair:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18a15ded896b68879392eda63abfc32659e06baf
+          path: a21s
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+          path: xcover5
+      - run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Repair decompiled overlays in temporary copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report work
+          python3 - <<'PY' | tee report/repair.txt
+          import pathlib, re, difflib
+          for p in sorted(pathlib.Path('a21s/arch/arm64/boot/dts/samsung/a21s').glob('*.dts')):
+              original = p.read_text()
+              s = original
+              # chosen is a real node but has no phandle in the A21s base.
+              # Use its existing absolute path instead of a phandle fixup.
+              m = re.search(r'^\s*chosen\s*=\s*"(/fragment@[^:]+):target:0";[ \t]*$', s, re.M)
+              assert m, p
+              frag = m.group(1).lstrip('/')
+              s = s[:m.start()] + '\n' + s[m.end():]
+              pattern = r'(' + re.escape(frag) + r'\s*\{\s*)target\s*=\s*<0xffffffff>;'
+              s, n = re.subn(pattern, r'\1target-path = "/chosen";', s, count=1)
+              assert n == 1, p
+              if 'r00' in p.stem:
+                  old = 'mag-check-nfc = <&gpg1 0x04 0x00>;'
+                  assert s.count(old) == 1
+                  s = s.replace(old, 'mag-check-nfc = <0xffffffff 0x04 0x00>;')
+                  # Append to the existing external fixup rather than generating duplicate metadata.
+                  start = s.index('__fixups__ {')
+                  before, tail = s[:start], s[start:]
+                  tail, n = re.subn(r'(^\s*gpg1\s*=\s*[^;]+);', r'\1, "/fragment@2/__overlay__:mag-check-nfc:0";', tail, count=1, flags=re.M)
+                  assert n == 1
+                  s = before + tail
+              if p.stem.endswith(('r03', 'r06')):
+                  # V4 found a stale fixup referring to a property absent from fragment@2.
+                  stale = ', "/fragment@2/__overlay__:ssp-mag-check-nfc:0"'
+                  assert s.count(stale) == 1, p
+                  assert not re.search(r'^\s*ssp-mag-check-nfc\s*=', s, re.M), p
+                  s = s.replace(stale, '', 1)
+              pathlib.Path('work', p.name).write_text(s)
+              pathlib.Path('report', p.stem+'.patch').write_text(''.join(difflib.unified_diff(original.splitlines(True),s.splitlines(True),fromfile=p.name,tofile=p.name+'.v7')))
+              print('Prepared temporary repair:', p.name)
+          PY
+      - name: Diagnose DT without external Python modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          for base in a21s xcover5; do
+            dtc -q -I dts -O dtb -o "work/$base.dtb" "$base/arch/arm64/boot/dts/exynos/s5e3830.dts"
+          done
+          for src in work/*.dts; do
+            dtc -q -I dts -O dtb -o "work/$(basename "$src" .dts).dtbo" "$src"
+          done
+          python3 - <<'PY' | tee report/v7-diagnostics.txt
+          import pathlib, struct, subprocess
+          def parse(p):
+              b=p.read_bytes()
+              magic,total,st,ss,rsv,ver,last,cpu,slen,tlen=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              names=b[ss:ss+slen]; i=st; stack=[]; nodes={}
+              while i<st+tlen:
+                  token,=struct.unpack_from('>I',b,i); i+=4
+                  if token==1:
+                      end=b.index(0,i); stack.append(b[i:end].decode()); i=(end+4)&~3
+                      nodes['/'+ '/'.join(stack[1:])]={}
+                  elif token==2: stack.pop()
+                  elif token==3:
+                      ln,no=struct.unpack_from('>2I',b,i); i+=8
+                      key=names[no:names.index(0,no)].decode()
+                      nodes['/'+'/'.join(stack[1:])][key]=b[i:i+ln]; i=(i+ln+3)&~3
+                  elif token==4: pass
+                  elif token==9: break
+                  else: raise ValueError((p,token))
+              return nodes
+          def strings(b): return b.rstrip(b'\0').decode().split('\0')
+          bases={x:parse(pathlib.Path('work',x+'.dtb')) for x in ['a21s','xcover5']}
+          for p in sorted(pathlib.Path('work').glob('*.dtbo')):
+              n=parse(p); print('\n===',p.name)
+              for path,props in n.items():
+                  if not path.startswith('/__local_fixups__/'): continue
+                  target=path.removeprefix('/__local_fixups__')
+                  for k,v in props.items():
+                      q=n.get(target,{}).get(k)
+                      if q is None or len(v)%4:
+                          print('BAD LOCAL PROPERTY',target,k); continue
+                      for (off,) in struct.iter_unpack('>I',v):
+                          if off+4>len(q): print('BAD LOCAL OFFSET',target,k,off)
+              for k,v in n.get('/__symbols__',{}).items():
+                  if strings(v)[0] not in n: print('BAD SYMBOL PATH',k,strings(v)[0])
+              for k,v in n.get('/__fixups__',{}).items():
+                  for item in strings(v):
+                      path,key,off=item.rsplit(':',2)
+                      q=n.get(path,{}).get(key)
+                      if q is None or int(off)+4>len(q): print('BAD EXTERNAL FIXUP',k,item)
+              for b,base in bases.items():
+                  for k in n.get('/__fixups__',{}):
+                      v=base.get('/__symbols__',{}).get(k)
+                      if v is None: print('MISSING BASE SYMBOL',b,k); continue
+                      path=strings(v)[0]
+                      if 'phandle' not in base.get(path,{}): print('MISSING BASE PHANDLE',b,k,path)
+                  for path,props in n.items():
+                      if path.count('/')==1 and path.startswith('/fragment') and 'target-path' in props:
+                          target=strings(props['target-path'])[0]
+                          if target not in base: print('MISSING TARGET PATH',b,path,target)
+                  r=subprocess.run(['fdtoverlay','-i','work/'+b+'.dtb','-o','work/'+b+'-'+p.stem+'.merged',str(p)],capture_output=True,text=True)
+                  print('APPLY',b,p.stem,r.returncode,r.stderr.strip())
+          PY
+          test "$(grep -c '^APPLY a21s .* 0 ' report/v7-diagnostics.txt)" -eq 5
+      - name: Export validated target DT components
+        shell: bash
+        run: |
+          mkdir -p report/dt-components
+          cp work/a21s.dtb report/dt-components/s5e3830.dtb
+          cp work/*.dtbo report/dt-components/
+          cp a21s/arch/arm64/configs/dtbo/a21s.cfg report/dt-components/
+          echo 'Raw components only, not a flashable dtbo.img' > report/dt-components/README.txt
+      - name: Collect target board driver audit
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'A21s base retained for candidate donor kernel; do not invent camera nodes or reuse donor DTBO.'
+            for d in a21s xcover5; do
+              echo "===== $d ====="
+              grep -n 'is_sensor[0-4]@' "$d/arch/arm64/boot/dts/exynos/s5e3830.dts" | head -n 30
+              grep -R -n -E '(^config .*SMA1303|^config .*AUD3004X_5PIN|^config .*DECON_LCD_.*A21S|^config .*EROFS_FS)' "$d/sound/soc/codecs/Kconfig" "$d/drivers/video/fbdev/exynos" "$d/fs/erofs/Kconfig" || true
+            done
+          } > report/driver-audit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V7-DT-DIAGNOSTICS-NOT-FLASHABLE
+          path: report/
+  a21s-port-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+          path: donor
+      - uses: actions/checkout@v4
+        with:
+          ref: 18a15ded896b68879392eda63abfc32659e06baf
+          path: target
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev dwarves cpio rsync device-tree-compiler
+      - name: Transplant target panel, codec, touch and camera drivers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          python3 - <<'PY' | tee report/port.txt
+          from pathlib import Path
+          import shutil,re
+          d=Path('donor'); t=Path('target')
+          panel=Path('drivers/video/fbdev/exynos/panel')
+          models=['td4150','hx83104','nt36575']
+          for model in models:
+              shutil.copytree(t/panel/model,d/panel/model,dirs_exist_ok=True)
+          init_names=['td4150_a21s_dv_panel_init','td4150_a21s_panel_init','hx83104_a21s_panel_init','nt36575_a21s_panel_init']
+          for name in init_names:
+              model=name.split('_')[0]
+              matches=[]
+              for p in (d/panel/model).glob('*.h'):
+                  s=p.read_text()
+                  if f'static int __init {name}(void)' in s:
+                      s=s.replace(f'static int __init {name}(void)',f'int __init {name}(void)',1)
+                      s,n=re.subn(r'^\s*arch_initcall\('+name+r'\);?\s*$', '\n',s,count=1,flags=re.M)
+                      assert n==1,(p,name)
+                      p.write_text(s)
+                      matches.append(p)
+              assert len(matches)==1,(name,matches)
+          p=d/panel/'Kconfig'
+          with p.open('a') as f:
+              # Put options inside the existing LCD menu using insertion below.
+              pass
+          s=p.read_text()
+          anchor='config EXYNOS_DECON_LCD_NT36525_XCOVER5'
+          assert s.count(anchor)==1
+          blocks=''
+          for model in models:
+              blocks+=f'config EXYNOS_DECON_LCD_{model.upper()}_A21S\n\tdepends on EXYNOS_DECON_LCD && SUPPORT_I2C\n\ttristate "{model.upper()} A21S LCD driver"\n\n'
+          p.write_text(s.replace(anchor,blocks+anchor))
+          p=d/panel/'Makefile'
+          with p.open('a') as f:
+              for model in models: f.write(f'\nmcd-panel-$(CONFIG_EXYNOS_DECON_LCD_{model.upper()}_A21S) += {model}/{model}.o\n')
+          p=d/panel/'mcd_panel_register.c'; s=p.read_text()
+          marker='static void __init register_model_panels(void)\n{'
+          assert s.count(marker)==1
+          decl=''; calls=''
+          for name in init_names:
+              model=name.split('_')[0].upper()
+              cfg=f'CONFIG_EXYNOS_DECON_LCD_{model}_A21S'
+              decl+=f'#if IS_ENABLED({cfg})\nextern int __init {name}(void);\n#endif\n'
+              calls+=f'\n#if IS_ENABLED({cfg})\n\t{name}();\n#endif'
+          p.write_text(s.replace(marker,decl+'\n'+marker+calls))
+          codecs=Path('sound/soc/codecs')
+          for n in ['aud3004x-5pin.c','aud3004x-5pin.h','sma1303.c','sma1303.h']:
+              shutil.copy2(t/codecs/n,d/codecs/n)
+          p=d/codecs/'Kconfig'; s=p.read_text()
+          assert 'config SND_SOC_SMA1303' not in s
+          anchor='config SND_SOC_AUD3004X_5PIN'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,'config SND_SOC_SMA1303\n\ttristate "SMA1303 speaker amplifier"\n\tdefault n\n\n'+anchor))
+          p=d/codecs/'Makefile'
+          with p.open('a') as f:
+              f.write('\nsnd-soc-sma1303-objs := sma1303.o\nobj-$(CONFIG_SND_SOC_SMA1303) += snd-soc-sma1303.o\n')
+          # Import target touchscreen drivers without replacing the donor input core.
+          touch=Path('drivers/input/touchscreen')
+          for sub,cfg in [('himax/himax_83112','TOUCHSCREEN_HIMAX_CHIPSET'),('synaptics/td4150','TOUCHSCREEN_SYNAPTICS_TCM')]:
+              shutil.copytree(t/touch/sub,d/touch/sub,dirs_exist_ok=True)
+              p=d/touch/'Kconfig'; s=p.read_text()
+              source=f'source "drivers/input/touchscreen/{sub}/Kconfig"'
+              anchor='source "drivers/input/touchscreen/novatek/nt36525/Kconfig"'
+              assert s.count(anchor)==1
+              if source not in s: p.write_text(s.replace(anchor,source+'\n'+anchor))
+              p=d/touch/'Makefile'
+              with p.open('a') as f: f.write(f'\nobj-$(CONFIG_{cfg}) += {sub}/\n')
+          # Keep the A21s camera framework, vendor config and sensor code together.
+          # This is an experimental cross-version transplant, not a proven ABI match.
+          camera=Path('drivers/media/platform/exynos/camera')
+          shutil.copytree(t/camera,d/camera,dirs_exist_ok=True)
+          print('Imported A21s camera subtree and touchscreen drivers.')
+          print('Imported A21s panel directories, registration, 5-pin codec and SMA1303.')
+          print('Donor SoC core and ABOX machine routing retained; camera and touch imported, ABI and hardware not validated.')
+          PY
+          git -C donor diff --stat > report/port-diff-stat.txt
+          git -C donor add -N .
+          git -C donor diff --binary > report/port.patch
+      - name: Build candidate kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd donor
+          mkdir -p out
+          args=(O=out ARCH=arm64 TARGET_SOC=s5e3830 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-)
+          make "${args[@]}" exynos850-xcover5xx_defconfig 2>&1 | tee ../report/defconfig.log
+          scripts/config --file out/.config -e EROFS_FS -e EXT4_FS -e F2FS_FS -d LOCALVERSION_AUTO --set-str LOCALVERSION "-XCover5-A21s-V7" -e SUPPORT_I2C -d EXYNOS_DECON_LCD_NT36525_XCOVER5 -e EXYNOS_DECON_LCD_TD4150_A21S -e EXYNOS_DECON_LCD_HX83104_A21S -e EXYNOS_DECON_LCD_NT36575_A21S -e SND_SOC_AUD3004X_5PIN -d SND_SOC_AUD3004X_6PIN -e SND_SOC_SMA1303 -d TOUCHSCREEN_NT36xxx_HOSTDL_SPI -e TOUCHSCREEN_HIMAX_CHIPSET -e TOUCHSCREEN_HIMAX_COMMON -e TOUCHSCREEN_HIMAX_INCELL -e TOUCHSCREEN_HIMAX_IC_HX83112 -e TOUCHSCREEN_HIMAX_DEBUG -e TOUCHSCREEN_HIMAX_INSPECT -e TOUCHSCREEN_SYNAPTICS_TCM -e TOUCHSCREEN_SYNAPTICS_TCM_SPI -e TOUCHSCREEN_SYNAPTICS_TCM_CORE -e TOUCHSCREEN_SYNAPTICS_TCM_DEVICE -e TOUCHSCREEN_SYNAPTICS_TCM_TESTING -e TOUCHSCREEN_SYNAPTICS_TCM_ZEROFLASH -d CAMERA_XXT_V5 -e CAMERA_AAS_V21S -e CAMERA_CIS_SELECT -d CAMERA_CIS_2P6_OBJ -d CAMERA_CIS_GC5035_OBJ -e CAMERA_CIS_HI1336_OBJ -e CAMERA_CIS_4HA_OBJ -e CAMERA_CIS_SR846_OBJ -e CAMERA_CIS_GC02M1_OBJ -e CAMERA_CIS_GM2_OBJ
+          make "${args[@]}" olddefconfig 2>&1 | tee ../report/olddefconfig.log
+          cp out/.config ../report/kernel.config
+          for cfg in EROFS_FS EXT4_FS F2FS_FS SUPPORT_I2C EXYNOS_DECON_LCD_TD4150_A21S EXYNOS_DECON_LCD_HX83104_A21S EXYNOS_DECON_LCD_NT36575_A21S SND_SOC_AUD3004X_5PIN SND_SOC_SMA1303 TOUCHSCREEN_HIMAX_CHIPSET TOUCHSCREEN_HIMAX_IC_HX83112 TOUCHSCREEN_SYNAPTICS_TCM TOUCHSCREEN_SYNAPTICS_TCM_SPI TOUCHSCREEN_SYNAPTICS_TCM_CORE CAMERA_AAS_V21S CAMERA_CIS_HI1336_OBJ CAMERA_CIS_4HA_OBJ CAMERA_CIS_SR846_OBJ CAMERA_CIS_GC02M1_OBJ CAMERA_CIS_GM2_OBJ; do
+            grep -x "CONFIG_$cfg=y" out/.config | tee -a ../report/enabled-config.txt
+          done
+          make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../report/build.log
+          grep -E 'CC .*([/]himax[/]|[/]synaptics[/]td4150[/]|is-cis-(hi1336|4ha|sr846|gc02m1|gm2)\.o)' ../report/build.log > ../report/target-objects.txt || true
+          for sensor in hi1336 4ha sr846 gc02m1 gm2; do
+            test -s "out/drivers/media/platform/exynos/camera/sensor/module_framework/cis/is-cis-$sensor.o"
+          done
+          gzip -n -c out/arch/arm64/boot/Image > out/Image.gz
+          wc -c out/arch/arm64/boot/Image out/Image.gz > ../report/image-size.txt
+          sha256sum out/arch/arm64/boot/Image out/Image.gz > ../report/image.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V7-PORT-BUILD-REPORT
+          path: report/
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: XCover5-A21s-V7-RAW-KERNEL-UNTESTED
+          path: |
+            donor/out/arch/arm64/boot/Image
+            donor/out/Image.gz
+          if-no-files-found: error
