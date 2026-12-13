@@ -1,0 +1,144 @@
+name: XCover5 A21s V3 DT diagnostics (no flash)
+on:
+  workflow_dispatch:
+  push:
+    branches: [xcover5-a21s-v1-preflight]
+    paths: ['.github/workflows/xcover5-a21s-v3.yml']
+permissions:
+  contents: read
+jobs:
+  dt-repair:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18a15ded896b68879392eda63abfc32659e06baf
+          path: a21s
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+          path: xcover5
+      - run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Repair decompiled overlays in temporary copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report work
+          python3 - <<'PY' | tee report/repair.txt
+          import pathlib, re, difflib
+          for p in sorted(pathlib.Path('a21s/arch/arm64/boot/dts/samsung/a21s').glob('*.dts')):
+              original = p.read_text()
+              s = original
+              # chosen is a real node but has no phandle in the A21s base.
+              # Use its existing absolute path instead of a phandle fixup.
+              m = re.search(r'^\s*chosen\s*=\s*"(/fragment@[^:]+):target:0";[ \t]*$', s, re.M)
+              assert m, p
+              frag = m.group(1).lstrip('/')
+              s = s[:m.start()] + '\n' + s[m.end():]
+              pattern = r'(' + re.escape(frag) + r'\s*\{\s*)target\s*=\s*<0xffffffff>;'
+              s, n = re.subn(pattern, r'\1target-path = "/chosen";', s, count=1)
+              assert n == 1, p
+              if 'r00' in p.stem:
+                  old = 'mag-check-nfc = <&gpg1 0x04 0x00>;'
+                  assert s.count(old) == 1
+                  s = s.replace(old, 'mag-check-nfc = <0xffffffff 0x04 0x00>;')
+                  # Append to the existing external fixup rather than generating duplicate metadata.
+                  start = s.index('__fixups__ {')
+                  before, tail = s[:start], s[start:]
+                  tail, n = re.subn(r'(^\s*gpg1\s*=\s*[^;]+);', r'\1, "/fragment@2/__overlay__:mag-check-nfc:0";', tail, count=1, flags=re.M)
+                  assert n == 1
+                  s = before + tail
+              pathlib.Path('work', p.name).write_text(s)
+              pathlib.Path('report', p.stem+'.patch').write_text(''.join(difflib.unified_diff(original.splitlines(True),s.splitlines(True),fromfile=p.name,tofile=p.name+'.v2')))
+              print('Prepared temporary repair:', p.name)
+          PY
+      - name: Diagnose and validate target board DT
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y python3-libfdt
+          for base in a21s xcover5; do
+            dtc -q -I dts -O dtb -o "work/$base.dtb" "$base/arch/arm64/boot/dts/exynos/s5e3830.dts"
+          done
+          for src in work/*.dts; do
+            name=$(basename "$src" .dts)
+            dtc -q -I dts -O dtb -o "work/$name.dtbo" "$src"
+          done
+          /usr/bin/python3 - <<'PY' | tee report/v3-diagnostics.txt
+          import pathlib, libfdt, struct, subprocess
+          def load(p):
+              return libfdt.Fdt(bytearray(p.read_bytes()))
+          def props(f, n):
+              off=f.first_property_offset(n,quiet=(libfdt.NOTFOUND,))
+              while off>=0:
+                  p=f.get_property_by_offset(off)
+                  yield p.name, bytes(p)
+                  off=f.next_property_offset(off,quiet=(libfdt.NOTFOUND,))
+          def children(f,n):
+              off=f.first_subnode(n,quiet=(libfdt.NOTFOUND,))
+              while off>=0:
+                  yield off
+                  off=f.next_subnode(off,quiet=(libfdt.NOTFOUND,))
+          def node(f,path):
+              return f.path_offset(path,quiet=(libfdt.NOTFOUND,))
+          def get(f,n,k):
+              if n<0: return None
+              v=f.getprop(n,k,quiet=(libfdt.NOTFOUND,))
+              return None if isinstance(v,int) else bytes(v)
+          def strings(v):
+              return [x.decode() for x in v.rstrip(b'\0').split(b'\0')]
+          def local(f,n,path):
+              target=node(f,path or '/')
+              if target<0:
+                  print('BAD LOCAL NODE',path); return
+              for k,v in props(f,n):
+                  q=get(f,target,k)
+                  if q is None or len(v)%4:
+                      print('BAD LOCAL PROP',path,k); continue
+                  for (off,) in struct.iter_unpack('>I',v):
+                      if off+4>len(q): print('BAD LOCAL OFFSET',path,k,off)
+              for c in children(f,n):
+                  local(f,c,path+'/'+f.get_name(c))
+          for p in sorted(pathlib.Path('work').glob('*.dtbo')):
+              f=load(p)
+              print('\n====',p.name)
+              n=node(f,'/__local_fixups__')
+              if n>=0: local(f,n,'')
+              for b in ['a21s','xcover5']:
+                  base=load(pathlib.Path('work',b+'.dtb'))
+                  n=node(f,'/__fixups__')
+                  for k,v in props(f,n):
+                      sym=get(base,node(base,'/__symbols__'),k)
+                      if sym is None:
+                          print('MISSING BASE SYMBOL',b,k); continue
+                      for item in strings(v):
+                          path,key,off=item.rsplit(':',2)
+                          q=get(f,node(f,path),key)
+                          if q is None or int(off)+4>len(q):
+                              print('BAD EXTERNAL FIXUP',k,item)
+                  # Verify overlay symbol paths resolve inside fragments.
+                  for k,v in props(f,node(f,'/__symbols__')):
+                      path=strings(v)[0]
+                      if node(f,path)<0: print('BAD SYMBOL PATH',k,path)
+                  cmd=['fdtoverlay','-i','work/'+b+'.dtb','-o','work/'+b+'-'+p.stem+'.merged',str(p)]
+                  r=subprocess.run(cmd,capture_output=True,text=True)
+                  print('APPLY',b,p.stem,r.returncode,r.stderr.strip())
+          PY
+      - name: Collect target board driver audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'A21s base retained for candidate donor kernel; do not invent camera nodes or reuse donor DTBO.'
+            for d in a21s xcover5; do
+              echo "===== $d ====="
+              grep -n 'is_sensor[0-4]@' "$d/arch/arm64/boot/dts/exynos/s5e3830.dts" | head -n 30
+              grep -R -n -E '(^config .*SMA1303|^config .*AUD3004X_5PIN|^config .*DECON_LCD_.*A21S|^config .*EROFS_FS)' "$d/sound/soc/codecs/Kconfig" "$d/drivers/video/fbdev/exynos" "$d/fs/erofs/Kconfig" || true
+            done
+          } > report/driver-audit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V3-DT-DIAGNOSTICS-NOT-FLASHABLE
+          path: report/
