@@ -1,0 +1,170 @@
+name: XCover5 A21s V4 DT validation and donor build (no flash)
+on:
+  workflow_dispatch:
+  push:
+    branches: [xcover5-a21s-v1-preflight]
+    paths: ['.github/workflows/xcover5-a21s-v4.yml']
+permissions:
+  contents: read
+jobs:
+  dt-repair:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18a15ded896b68879392eda63abfc32659e06baf
+          path: a21s
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+          path: xcover5
+      - run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Repair decompiled overlays in temporary copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report work
+          python3 - <<'PY' | tee report/repair.txt
+          import pathlib, re, difflib
+          for p in sorted(pathlib.Path('a21s/arch/arm64/boot/dts/samsung/a21s').glob('*.dts')):
+              original = p.read_text()
+              s = original
+              # chosen is a real node but has no phandle in the A21s base.
+              # Use its existing absolute path instead of a phandle fixup.
+              m = re.search(r'^\s*chosen\s*=\s*"(/fragment@[^:]+):target:0";[ \t]*$', s, re.M)
+              assert m, p
+              frag = m.group(1).lstrip('/')
+              s = s[:m.start()] + '\n' + s[m.end():]
+              pattern = r'(' + re.escape(frag) + r'\s*\{\s*)target\s*=\s*<0xffffffff>;'
+              s, n = re.subn(pattern, r'\1target-path = "/chosen";', s, count=1)
+              assert n == 1, p
+              if 'r00' in p.stem:
+                  old = 'mag-check-nfc = <&gpg1 0x04 0x00>;'
+                  assert s.count(old) == 1
+                  s = s.replace(old, 'mag-check-nfc = <0xffffffff 0x04 0x00>;')
+                  # Append to the existing external fixup rather than generating duplicate metadata.
+                  start = s.index('__fixups__ {')
+                  before, tail = s[:start], s[start:]
+                  tail, n = re.subn(r'(^\s*gpg1\s*=\s*[^;]+);', r'\1, "/fragment@2/__overlay__:mag-check-nfc:0";', tail, count=1, flags=re.M)
+                  assert n == 1
+                  s = before + tail
+              pathlib.Path('work', p.name).write_text(s)
+              pathlib.Path('report', p.stem+'.patch').write_text(''.join(difflib.unified_diff(original.splitlines(True),s.splitlines(True),fromfile=p.name,tofile=p.name+'.v2')))
+              print('Prepared temporary repair:', p.name)
+          PY
+      - name: Diagnose DT without external Python modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          for base in a21s xcover5; do
+            dtc -q -I dts -O dtb -o "work/$base.dtb" "$base/arch/arm64/boot/dts/exynos/s5e3830.dts"
+          done
+          for src in work/*.dts; do
+            dtc -q -I dts -O dtb -o "work/$(basename "$src" .dts).dtbo" "$src"
+          done
+          python3 - <<'PY' | tee report/v4-diagnostics.txt
+          import pathlib, struct, subprocess
+          def parse(p):
+              b=p.read_bytes()
+              magic,total,st,ss,rsv,ver,last,cpu,slen,tlen=struct.unpack_from('>10I',b)
+              assert magic==0xd00dfeed and total<=len(b)
+              names=b[ss:ss+slen]; i=st; stack=[]; nodes={}
+              while i<st+tlen:
+                  token,=struct.unpack_from('>I',b,i); i+=4
+                  if token==1:
+                      end=b.index(0,i); stack.append(b[i:end].decode()); i=(end+4)&~3
+                      nodes['/'+ '/'.join(stack[1:])]={}
+                  elif token==2: stack.pop()
+                  elif token==3:
+                      ln,no=struct.unpack_from('>2I',b,i); i+=8
+                      key=names[no:names.index(0,no)].decode()
+                      nodes['/'+'/'.join(stack[1:])][key]=b[i:i+ln]; i=(i+ln+3)&~3
+                  elif token==4: pass
+                  elif token==9: break
+                  else: raise ValueError((p,token))
+              return nodes
+          def strings(b): return b.rstrip(b'\0').decode().split('\0')
+          bases={x:parse(pathlib.Path('work',x+'.dtb')) for x in ['a21s','xcover5']}
+          for p in sorted(pathlib.Path('work').glob('*.dtbo')):
+              n=parse(p); print('\n===',p.name)
+              for path,props in n.items():
+                  if not path.startswith('/__local_fixups__/'): continue
+                  target=path.removeprefix('/__local_fixups__')
+                  for k,v in props.items():
+                      q=n.get(target,{}).get(k)
+                      if q is None or len(v)%4:
+                          print('BAD LOCAL PROPERTY',target,k); continue
+                      for (off,) in struct.iter_unpack('>I',v):
+                          if off+4>len(q): print('BAD LOCAL OFFSET',target,k,off)
+              for k,v in n.get('/__symbols__',{}).items():
+                  if strings(v)[0] not in n: print('BAD SYMBOL PATH',k,strings(v)[0])
+              for k,v in n.get('/__fixups__',{}).items():
+                  for item in strings(v):
+                      path,key,off=item.rsplit(':',2)
+                      q=n.get(path,{}).get(key)
+                      if q is None or int(off)+4>len(q): print('BAD EXTERNAL FIXUP',k,item)
+              for b,base in bases.items():
+                  for k in n.get('/__fixups__',{}):
+                      v=base.get('/__symbols__',{}).get(k)
+                      if v is None: print('MISSING BASE SYMBOL',b,k); continue
+                      path=strings(v)[0]
+                      if 'phandle' not in base.get(path,{}): print('MISSING BASE PHANDLE',b,k,path)
+                  for path,props in n.items():
+                      if path.count('/')==1 and path.startswith('/fragment') and 'target-path' in props:
+                          target=strings(props['target-path'])[0]
+                          if target not in base: print('MISSING TARGET PATH',b,path,target)
+                  r=subprocess.run(['fdtoverlay','-i','work/'+b+'.dtb','-o','work/'+b+'-'+p.stem+'.merged',str(p)],capture_output=True,text=True)
+                  print('APPLY',b,p.stem,r.returncode,r.stderr.strip())
+          PY
+      - name: Collect target board driver audit
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'A21s base retained for candidate donor kernel; do not invent camera nodes or reuse donor DTBO.'
+            for d in a21s xcover5; do
+              echo "===== $d ====="
+              grep -n 'is_sensor[0-4]@' "$d/arch/arm64/boot/dts/exynos/s5e3830.dts" | head -n 30
+              grep -R -n -E '(^config .*SMA1303|^config .*AUD3004X_5PIN|^config .*DECON_LCD_.*A21S|^config .*EROFS_FS)' "$d/sound/soc/codecs/Kconfig" "$d/drivers/video/fbdev/exynos" "$d/fs/erofs/Kconfig" || true
+            done
+          } > report/driver-audit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V4-DT-DIAGNOSTICS-NOT-FLASHABLE
+          path: report/
+  donor-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+      - name: Install compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev dwarves cpio rsync device-tree-compiler
+      - name: Compile donor baseline with required filesystems
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out report
+          git rev-parse HEAD > report/source.txt
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-)
+          make "${args[@]}" exynos850-xcover5xx_defconfig 2>&1 | tee report/defconfig.log
+          scripts/config --file out/.config -e EROFS_FS -e EXT4_FS -e F2FS_FS -d LOCALVERSION_AUTO --set-str LOCALVERSION "-XCover5-A21s-V4-donor"
+          make "${args[@]}" olddefconfig 2>&1 | tee report/olddefconfig.log
+          cp out/.config report/kernel.config
+          grep -E '^CONFIG_(EROFS_FS|EXT4_FS|F2FS_FS)=y' out/.config | tee report/filesystems.txt
+          for fs in EROFS_FS EXT4_FS F2FS_FS; do grep -qx "CONFIG_$fs=y" out/.config; done
+          make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee report/build.log
+          sha256sum out/arch/arm64/boot/Image > report/image.sha256
+          echo 'Donor baseline only; not an A21s port or flashable image' > report/README.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V4-DONOR-BUILD-REPORT
+          path: report/
