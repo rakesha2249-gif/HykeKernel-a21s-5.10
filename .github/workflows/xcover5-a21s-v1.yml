@@ -1,0 +1,86 @@
+name: XCover5 to A21s V1 preflight (no flash)
+on:
+  workflow_dispatch:
+  push:
+    branches: [xcover5-a21s-v1-preflight]
+    paths: ['.github/workflows/xcover5-a21s-v1.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18a15ded896b68879392eda63abfc32659e06baf
+          path: a21s
+      - uses: actions/checkout@v4
+        with:
+          repository: RealFX-Code/android_kernel_samsung_xcover5
+          ref: 9d08c5c050a9707cbc826b2bf8c21ed0b3d04225
+          path: xcover5
+      - name: Install audit tools
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Compare drivers and board configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          {
+            echo 'PRE-FLIGHT ONLY - NOT A FLASHABLE KERNEL'
+            git -C a21s rev-parse HEAD
+            git -C xcover5 rev-parse HEAD
+            head -n 6 a21s/Makefile
+            head -n 6 xcover5/Makefile
+          } > report/provenance.txt
+          diff -u xcover5/arch/arm64/configs/exynos850-xcover5xx_defconfig a21s/arch/arm64/configs/exynos850-a21snsxx_defconfig > report/defconfig.diff || test "$?" -eq 1
+          for p in drivers/video/fbdev/exynos sound/soc/samsung sound/soc/codecs drivers/media/platform/exynos fs/erofs; do
+            printf '\n===== %s =====\n' "$p" >> report/driver-file-diff.txt
+            if [ -d "a21s/$p" ] && [ -d "xcover5/$p" ]; then
+              diff -qr "xcover5/$p" "a21s/$p" >> report/driver-file-diff.txt || test "$?" -eq 1
+            else
+              echo 'Directory missing in one or both trees' >> report/driver-file-diff.txt
+            fi
+          done
+          grep -E '^(CONFIG_|# CONFIG_).*(A21S|XCOVER5|ABOX|AUD3004|SMA1303|EROFS_FS|EXT4_FS|F2FS_FS|BUILD_ARM64_DTBO)' xcover5/arch/arm64/configs/exynos850-xcover5xx_defconfig > report/donor-config.txt || true
+          grep -E '^(CONFIG_|# CONFIG_).*(A21S|XCOVER5|ABOX|AUD3004|SMA1303|EROFS_FS|EXT4_FS|F2FS_FS|BUILD_ARM64_DTBO)' a21s/arch/arm64/configs/exynos850-a21snsxx_defconfig > report/target-config.txt || true
+          cp a21s/arch/arm64/configs/dtbo/a21s.cfg report/a21s-dtbo-map.txt
+      - name: Test device tree overlay compatibility without flashing
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p report
+          exec > >(tee report/dt-check.txt) 2>&1
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for src in a21s xcover5; do
+            if dtc -I dts -O dtb -o "$tmp/$src.dtb" "$src/arch/arm64/boot/dts/exynos/s5e3830.dts"; then
+              echo "PASS compile $src base"
+            else
+              echo "FAIL compile $src base"
+              rm -f "$tmp/$src.dtb"
+            fi
+          done
+          for src in a21s/arch/arm64/boot/dts/samsung/a21s/*.dts; do
+            name=$(basename "$src" .dts)
+            if ! dtc -I dts -O dtb -o "$tmp/$name.dtbo" "$src"; then
+              echo "FAIL compile $name"
+              continue
+            fi
+            for base in a21s xcover5; do
+              if [ ! -s "$tmp/$base.dtb" ]; then
+                echo "SKIP $base + $name"
+              elif fdtoverlay -i "$tmp/$base.dtb" -o "$tmp/merged.dtb" "$tmp/$name.dtbo"; then
+                echo "PASS overlay application: $base + $name (not hardware validation)"
+              else
+                echo "FAIL overlay application: $base + $name"
+              fi
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XCover5-A21s-V1-PREFLIGHT-NOT-FLASHABLE
+          path: report/
+          if-no-files-found: warn
