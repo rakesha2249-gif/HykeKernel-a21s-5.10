@@ -1,8 +1,8 @@
-name: A21s 5.10.275 Rakesh V2
+name: A21s 5.10.275 Rakesh V3
 on:
   workflow_dispatch:
   push:
-    branches: [rakesh-5.10-v2]
+    branches: [rakesh-5.10-v3]
     paths:
       - '.github/workflows/a21s-build.yml'
 permissions:
@@ -28,7 +28,7 @@ jobs:
           make "${args[@]}" exynos850-a21snsxx_defconfig 2>&1 | tee out/config.log
           scripts/config --file out/.config --set-str LOCALVERSION "-Rakesh" -d LOCALVERSION_AUTO -d KSU -e IKCONFIG -e IKCONFIG_PROC
           make "${args[@]}" olddefconfig 2>&1 | tee -a out/config.log
-          for symbol in EROFS_FS EXT4_FS F2FS_FS BPF_SYSCALL ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX SOC_S5E3830; do
+          for symbol in EROFS_FS EXT4_FS F2FS_FS BPF_SYSCALL ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX SOC_S5E3830 TYPEC PDIC_SLSI_NON_MCU PDIC_S2MU106; do
             grep -qx "CONFIG_${symbol}=y" out/.config || { echo "Missing required CONFIG_${symbol}=y"; exit 1; }
           done
           if grep -Eq '^CONFIG_KSU=[ym]$' out/.config; then exit 1; fi
@@ -43,6 +43,14 @@ jobs:
           make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee out/build.log
           gzip -n -9 -c out/arch/arm64/boot/Image > out/arch/arm64/boot/Image.gz
           wc -c out/arch/arm64/boot/Image* | tee out/kernel-size.log
+      - name: Inspect driver archive for duplicate object paths
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if test -s out/drivers/built-in.a; then
+            llvm-ar t out/drivers/built-in.a | sort | uniq -cd | tee out/duplicate-objects.log
+          fi
       - name: Check device tree build independently
         shell: bash
         if: always() && !cancelled()
@@ -75,12 +83,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A21s-5.10.275-Rakesh-V2-NOT-FLASHABLE
+          name: A21s-5.10.275-Rakesh-V3-NOT-FLASHABLE
           path: |
             out/arch/arm64/boot/Image
             out/arch/arm64/boot/Image.gz
             out/arch/arm64/boot/dts/**/*.dtb
             out/arch/arm64/boot/dts/**/*.dtbo
+            out/overlay-test/*.dtb
             out/*.log
             out/.config
           include-hidden-files: true
