@@ -36,7 +36,7 @@
 #include "../../battery/common/sec_charging_common.h"
 #endif
 #if IS_BUILTIN(CONFIG_MUIC_NOTIFIER)
-#if defined(CONFIG_ARCH_QCOM)
+#if defined(CONFIG_USB_DWC3_MSM)
 #include <linux/sec_param.h>
 #else
 #include <linux/sec_ext.h>
