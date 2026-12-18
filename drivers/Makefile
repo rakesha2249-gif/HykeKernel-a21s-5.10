@@ -221,8 +221,7 @@ obj-y += muic/slsi/s2mu106/
 obj-y += usb/typec/manager/
 obj-y += usb/typec/common/
 obj-y += usb/typec/sm/sm5714/
-obj-y += usb/typec/slsi/common/
-obj-y += usb/typec/slsi/s2mu106/
+# SLSI PDIC is already built via usb/typec/slsi/Makefile.
 
 # spu signature verify
 obj-$(CONFIG_SPU_VERIFY) += spu_verify/
