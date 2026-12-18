@@ -1,8 +1,8 @@
-name: A21s 5.10.275 Rakesh V1
+name: A21s 5.10.275 Rakesh V2
 on:
   workflow_dispatch:
   push:
-    branches: [rakesh-5.10-v1]
+    branches: [rakesh-5.10-v2]
     paths:
       - '.github/workflows/a21s-build.yml'
 permissions:
@@ -11,6 +11,8 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    env:
+      KBUILD_BUILD_USER: Rakesh
     steps:
       - uses: actions/checkout@v4
       - name: Install compiler and dependencies
@@ -30,7 +32,9 @@ jobs:
             grep -qx "CONFIG_${symbol}=y" out/.config || { echo "Missing required CONFIG_${symbol}=y"; exit 1; }
           done
           if grep -Eq '^CONFIG_KSU=[ym]$' out/.config; then exit 1; fi
+          grep -F "CONFIG_LOCALVERSION=" out/.config | tee -a out/config.log
           make -s "${args[@]}" kernelrelease | tee out/kernelrelease.log
+          grep -qx "5.10.275-Rakesh" out/kernelrelease.log || echo "::warning::Kernel release differs from requested label; verify before packaging."
       - name: Compile kernel
         shell: bash
         run: |
@@ -47,11 +51,31 @@ jobs:
           test -f out/.config
           args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LOCALVERSION=)
           make "${args[@]}" -j"$(nproc)" dtbs 2>&1 | tee out/dtbs.log
+      - name: Test A21s overlay application against compiled base
+        shell: bash
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          mkdir -p out/overlay-test
+          base=out/arch/arm64/boot/dts/exynos/s5e3830.dtb
+          test -s "$base"
+          failed=0
+          for revision in 00 01 02 03 06; do
+            overlay="out/arch/arm64/boot/dts/samsung/a21s/a21s_eur_open_w00_r${revision}.dtbo"
+            if test -s "$overlay" && fdtoverlay -i "$base" -o "out/overlay-test/r${revision}.dtb" "$overlay"; then
+              echo "R${revision}: overlay application PASS"
+            else
+              echo "R${revision}: overlay application FAIL"
+              failed=1
+            fi
+          done > out/overlay-test.log 2>&1
+          cat out/overlay-test.log
+          test "$failed" -eq 0
       - name: Upload test kernel and diagnostics — NOT FLASHABLE
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A21s-5.10.275-Rakesh-V1-NOT-FLASHABLE
+          name: A21s-5.10.275-Rakesh-V2-NOT-FLASHABLE
           path: |
             out/arch/arm64/boot/Image
             out/arch/arm64/boot/Image.gz
