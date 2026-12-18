@@ -1,8 +1,8 @@
-name: A21s 5.10 test build
-# Rebuild after MUIC header fix
+name: A21s 5.10.275 Rakesh V1
 on:
   workflow_dispatch:
   push:
+    branches: [rakesh-5.10-v1]
     paths:
       - '.github/workflows/a21s-build.yml'
 permissions:
@@ -17,22 +17,46 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang llvm lld gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev dwarves cpio rsync device-tree-compiler
-      - name: Compile
+      - name: Resolve A21s configuration
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p out
-          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-)
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LOCALVERSION=)
           make "${args[@]}" exynos850-a21snsxx_defconfig 2>&1 | tee out/config.log
+          scripts/config --file out/.config --set-str LOCALVERSION "-Rakesh" -d LOCALVERSION_AUTO -d KSU -e IKCONFIG -e IKCONFIG_PROC
+          make "${args[@]}" olddefconfig 2>&1 | tee -a out/config.log
+          for symbol in EROFS_FS EXT4_FS F2FS_FS BPF_SYSCALL ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX SOC_S5E3830; do
+            grep -qx "CONFIG_${symbol}=y" out/.config || { echo "Missing required CONFIG_${symbol}=y"; exit 1; }
+          done
+          if grep -Eq '^CONFIG_KSU=[ym]$' out/.config; then exit 1; fi
+          make -s "${args[@]}" kernelrelease | tee out/kernelrelease.log
+      - name: Compile kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LOCALVERSION=)
           make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee out/build.log
-      - name: Upload test kernel and logs
+          gzip -n -9 -c out/arch/arm64/boot/Image > out/arch/arm64/boot/Image.gz
+          wc -c out/arch/arm64/boot/Image* | tee out/kernel-size.log
+      - name: Check device tree build independently
+        shell: bash
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          test -f out/.config
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LOCALVERSION=)
+          make "${args[@]}" -j"$(nproc)" dtbs 2>&1 | tee out/dtbs.log
+      - name: Upload test kernel and diagnostics — NOT FLASHABLE
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A21s-5.10-UNTESTED
+          name: A21s-5.10.275-Rakesh-V1-NOT-FLASHABLE
           path: |
-            out/arch/arm64/boot/Image*
+            out/arch/arm64/boot/Image
+            out/arch/arm64/boot/Image.gz
             out/arch/arm64/boot/dts/**/*.dtb
+            out/arch/arm64/boot/dts/**/*.dtbo
             out/*.log
             out/.config
           include-hidden-files: true
