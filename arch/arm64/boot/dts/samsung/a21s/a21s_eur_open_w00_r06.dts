@@ -397,6 +397,7 @@
 		__overlay__ {
 			mag-ak09918c-position = <0x00>;
 			mag-ak09918c-array = [ea 52 7f 3f 6d 15 ff 45 d5 36 98 3c 6f a4 ff f9 02 a8 21 68 c1 fc 3d 56 08 b8 3c];
+			mag-check-nfc = <0xffffffff 0x04 0x00>;
 			mag-ak09918c-nfc-array = [8b 58 00 0d 4d 6c 01 82 d0 36 ef 05 8f 1c fc e8 05 bb f9 23 bd 00 29 af 08 4d d6];
 		};
 	};
@@ -6637,7 +6638,7 @@
 	__fixups__ {
 		exynos_adc = "/fragment@smd/__overlay__/samsung_mobile_device/sec_thermistor@0:io-channels:0", "/fragment@smd/__overlay__/samsung_mobile_device/battery:io-channels:0", "/fragment@common/__overlay__/acpm_mfd_bus@11A50000/aud3004x@07:io-channels:0", "/fragment@common/__overlay__/acpm_mfd_bus@11A50000/aud3004x@07:io-channels:8";
 		clock = "/fragment@smd/__overlay__/samsung_mobile_device/etspi-spi@0:clocks:0", "/fragment@smd/__overlay__/samsung_mobile_device/etspi-spi@0:clocks:8", "/fragment@45/__overlay__/sec-nfc@27:clocks:0";
-		gpg1 = "/fragment@smd/__overlay__/samsung_mobile_device/etspi-spi@0:etspi-sleepPin:0", "/fragment@2/__overlay__:ssp-mag-check-nfc:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,ven-gpio:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,firm-gpio:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,check_nfc:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,pvdd_en:0", "/fragment@camera/__overlay__/is_sensor_gc02m1_macro@A4/power_seq/scenario_normal_on/30:gpio:0", "/fragment@camera/__overlay__/is_sensor_gc02m1_macro@A4/power_seq/scenario_normal_off/80:gpio:0";
+		gpg1 = "/fragment@smd/__overlay__/samsung_mobile_device/etspi-spi@0:etspi-sleepPin:0", "/fragment@2/__overlay__:mag-check-nfc:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,ven-gpio:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,firm-gpio:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,check_nfc:0", "/fragment@45/__overlay__/sec-nfc@27:sec-nfc,pvdd_en:0", "/fragment@camera/__overlay__/is_sensor_gc02m1_macro@A4/power_seq/scenario_normal_on/30:gpio:0", "/fragment@camera/__overlay__/is_sensor_gc02m1_macro@A4/power_seq/scenario_normal_off/80:gpio:0";
 		gpa0 = "/fragment@smd/__overlay__/samsung_mobile_device/etspi-spi@0:etspi-drdyPin:0", "/fragment@7/__overlay__/usbpd-s2mu106@3C:usbpd,usbpd_int:0", "/fragment@common/__overlay__/gpio_keys/button@2:gpios:0", "/fragment@29/__overlay__:card-detect:0", "/fragment@34/__overlay__/synaptics_tcm@0:synaptics,irq-gpio:0", "/fragment@34/__overlay__/himax_ts@1:himax,irq-gpio:0", "/fragment@34/__overlay__/novatek@2:novatek,irq-gpio:0", "/fragment@46/__overlay__/isg5320a@28:interrupt-parent:0", "/fragment@46/__overlay__/isg5320a@28:isg5320a,irq-gpio:0";
 		gpp2 = "/fragment@smd/__overlay__/samsung_mobile_device/etspi-spi@0/controller-data:cs-gpio:0";
 		contexthub_0 = "/fragment@0:target:0", "/fragment@1:target:0", "/fragment@2:target:0";
