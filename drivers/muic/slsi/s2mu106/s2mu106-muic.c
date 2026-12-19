@@ -72,8 +72,8 @@ struct s2mu106_muic_data *static_data;
 #if IS_ENABLED(CONFIG_MUIC_MANAGER)
 static void s2mu106_muic_detect_dev_pdic(struct s2mu106_muic_data *muic_data,
 		muic_attached_dev_t new_dev);
-int s2mu106_muic_bcd_rescan(struct s2mu106_muic_data *muic_data);
 #endif
+int s2mu106_muic_bcd_rescan(struct s2mu106_muic_data *muic_data);
 static int s2mu106_muic_detect_dev_bc1p2(struct s2mu106_muic_data *muic_data);
 static void s2mu106_muic_handle_attached_dev(struct s2mu106_muic_data *muic_data);
 void s2mu106_muic_get_detect_info(struct s2mu106_muic_data *muic_data);
@@ -610,7 +610,7 @@ void s2mu106_muic_get_detect_info(struct s2mu106_muic_data *muic_data)
 	pr_info("chg_type:0x%02x\n", muic_data->reg[CHG_TYPE]);
 }
 
-#if IS_ENABLED(CONFIG_MUIC_MANAGER)
+/* BC1.2 rescan is also used by the manager-less probe and recheck paths. */
 int s2mu106_muic_bcd_rescan(struct s2mu106_muic_data *muic_data)
 {
 	int ret = 0;
@@ -626,7 +626,6 @@ int s2mu106_muic_bcd_rescan(struct s2mu106_muic_data *muic_data)
 
 	return 0;
 }
-#endif
 
 static void s2mu106_muic_dcd_recheck(struct work_struct *work)
 {
@@ -2545,7 +2544,9 @@ static int s2mu106_muic_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&muic_data->rescan_validity_checker,
 		s2mu106_muic_rescan_validity_checker);
 
-#if defined(CONFIG_MUIC_SUPPORT_POWERMETER)
+/* The optional manager initializes its own power-supply interface only
+	 * when present. The S2MU106 AFC driver initializes its own pmeter. */
+#if IS_ENABLED(CONFIG_MUIC_MANAGER) && IS_ENABLED(CONFIG_MUIC_SUPPORT_POWERMETER)
 	ret = muic_manager_psy_init(muic_if, &pdev->dev);
 	if (ret) {
 		pr_err("%s failed to init psy(%d)\n", __func__, ret);
